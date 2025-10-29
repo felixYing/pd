@@ -375,6 +375,7 @@ func (s *GrpcServer) Tso(stream pdpb.PD_TsoServer) error {
 	var tsoRequestProxyCtx context.Context
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
+	tsoRespCh := make(chan *pdpb.TsoResponse, 2)
 	for {
 		var (
 			request *pdpb.TsoRequest
@@ -427,9 +428,18 @@ func (s *GrpcServer) Tso(stream pdpb.PD_TsoServer) error {
 				return errors.WithStack(err)
 			}
 
-			tsoRequest := tsoutil.NewPDProtoRequest(forwardedHost, clientConn, request, stream)
+			tsoRequest := tsoutil.NewPDProtoRequest(forwardedHost, clientConn, request, tsoRespCh)
 			// don't pass a stream context here as dispatcher serves multiple streams
 			tsoRequestProxyCtx = s.tsoDispatcher.DispatchRequest(s.ctx, tsoRequest, s.pdProtoFactory, s.tsoPrimaryWatcher)
+			select {
+			case response := <-tsoRespCh:
+				// Record the latency of receiving TSO response from the channel
+				if err = stream.Send(response); err != nil {
+					return errors.WithStack(err)
+				}
+			case <-tsoRequestProxyCtx.Done():
+				return errors.WithStack(context.Cause(tsoRequestProxyCtx))
+			}
 			continue
 		}
 

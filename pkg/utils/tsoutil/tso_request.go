@@ -15,10 +15,15 @@
 package tsoutil
 
 import (
+	"context"
+
+	"github.com/pingcap/log"
+	"go.uber.org/zap"
+	"google.golang.org/grpc"
+
 	"github.com/pingcap/kvproto/pkg/pdpb"
 	"github.com/pingcap/kvproto/pkg/tsopb"
 	"github.com/tikv/pd/pkg/mcs/utils"
-	"google.golang.org/grpc"
 )
 
 // Request is an interface wrapping tsopb.TsoRequest and pdpb.TsoRequest so
@@ -34,7 +39,7 @@ type Request interface {
 	// count defines the count of timestamps to retrieve.
 	process(forwardStream stream, count uint32, tsoProtoFactory ProtoFactory) (tsoResp, error)
 	// postProcess sends the response back to the sender of the request
-	postProcess(countSum, physical, firstLogical int64, suffixBits uint32) (int64, error)
+	postProcess(ctx context.Context, countSum, physical, firstLogical int64, suffixBits uint32) (int64, error)
 }
 
 // response is an interface wrapping tsopb.TsoResponse and pdpb.TsoResponse
@@ -47,16 +52,16 @@ type TSOProtoRequest struct {
 	forwardedHost string
 	clientConn    *grpc.ClientConn
 	request       *tsopb.TsoRequest
-	stream        tsopb.TSO_TsoServer
+	tsoRespCh     chan *tsopb.TsoResponse
 }
 
 // NewTSOProtoRequest creates a TSOProtoRequest and returns as a Request
-func NewTSOProtoRequest(forwardedHost string, clientConn *grpc.ClientConn, request *tsopb.TsoRequest, stream tsopb.TSO_TsoServer) Request {
+func NewTSOProtoRequest(forwardedHost string, clientConn *grpc.ClientConn, request *tsopb.TsoRequest, tsoRespCh chan *tsopb.TsoResponse) Request {
 	tsoRequest := &TSOProtoRequest{
 		forwardedHost: forwardedHost,
 		clientConn:    clientConn,
 		request:       request,
-		stream:        stream,
+		tsoRespCh:     tsoRespCh,
 	}
 	return tsoRequest
 }
@@ -84,7 +89,7 @@ func (r *TSOProtoRequest) process(forwardStream stream, count uint32, tsoProtoFa
 }
 
 // postProcess sends the response back to the sender of the request
-func (r *TSOProtoRequest) postProcess(countSum, physical, firstLogical int64, suffixBits uint32) (int64, error) {
+func (r *TSOProtoRequest) postProcess(ctx context.Context, countSum, physical, firstLogical int64, suffixBits uint32) (int64, error) {
 	count := r.request.GetCount()
 	countSum += int64(count)
 	response := &tsopb.TsoResponse{
@@ -96,9 +101,11 @@ func (r *TSOProtoRequest) postProcess(countSum, physical, firstLogical int64, su
 			SuffixBits: suffixBits,
 		},
 	}
-	// Send back to the client.
-	if err := r.stream.Send(response); err != nil {
-		return countSum, err
+	select {
+	case <-ctx.Done():
+		// If the ctx is done, we drop the response to avoid blocking. and return nil error
+		log.Warn("tso dispatch ctx is done", zap.Uint32("count", count), zap.Int64("physical", physical), zap.Int64("firstLogical", firstLogical))
+	case r.tsoRespCh <- response:
 	}
 	return countSum, nil
 }
@@ -108,16 +115,16 @@ type PDProtoRequest struct {
 	forwardedHost string
 	clientConn    *grpc.ClientConn
 	request       *pdpb.TsoRequest
-	stream        pdpb.PD_TsoServer
+	tsoRespCh     chan *pdpb.TsoResponse
 }
 
 // NewPDProtoRequest creates a PDProtoRequest and returns as a Request
-func NewPDProtoRequest(forwardedHost string, clientConn *grpc.ClientConn, request *pdpb.TsoRequest, stream pdpb.PD_TsoServer) Request {
+func NewPDProtoRequest(forwardedHost string, clientConn *grpc.ClientConn, request *pdpb.TsoRequest, tsoRespCh chan *pdpb.TsoResponse) Request {
 	tsoRequest := &PDProtoRequest{
 		forwardedHost: forwardedHost,
 		clientConn:    clientConn,
 		request:       request,
-		stream:        stream,
+		tsoRespCh:     tsoRespCh,
 	}
 	return tsoRequest
 }
@@ -145,7 +152,7 @@ func (r *PDProtoRequest) process(forwardStream stream, count uint32, tsoProtoFac
 }
 
 // postProcess sends the response back to the sender of the request
-func (r *PDProtoRequest) postProcess(countSum, physical, firstLogical int64, suffixBits uint32) (int64, error) {
+func (r *PDProtoRequest) postProcess(ctx context.Context, countSum, physical, firstLogical int64, suffixBits uint32) (int64, error) {
 	count := r.request.GetCount()
 	countSum += int64(count)
 	response := &pdpb.TsoResponse{
@@ -157,9 +164,11 @@ func (r *PDProtoRequest) postProcess(countSum, physical, firstLogical int64, suf
 			SuffixBits: suffixBits,
 		},
 	}
-	// Send back to the client.
-	if err := r.stream.Send(response); err != nil {
-		return countSum, err
+	select {
+	case <-ctx.Done():
+		// If the ctx is done, we drop the response to avoid blocking. and return nil error
+		log.Warn("tso dispatch ctx is done", zap.Uint32("count", count), zap.Int64("physical", physical), zap.Int64("firstLogical", firstLogical))
+	case r.tsoRespCh <- response:
 	}
 	return countSum, nil
 }

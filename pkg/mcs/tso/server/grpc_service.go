@@ -94,6 +94,7 @@ func (s *Service) Tso(stream tsopb.TSO_TsoServer) error {
 	)
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
+	tsoRespCh := make(chan *tsopb.TsoResponse, 2)
 	for {
 		// Prevent unnecessary performance overhead of the channel.
 		if errCh != nil {
@@ -126,8 +127,17 @@ func (s *Service) Tso(stream tsopb.TSO_TsoServer) error {
 			}
 
 			tsoProtoFactory := s.tsoProtoFactory
-			tsoRequest := tsoutil.NewTSOProtoRequest(forwardedHost, clientConn, request, stream)
-			s.tsoDispatcher.DispatchRequest(ctx, tsoRequest, tsoProtoFactory)
+			tsoRequest := tsoutil.NewTSOProtoRequest(forwardedHost, clientConn, request, tsoRespCh)
+			tsoRequestProxyCtx := s.tsoDispatcher.DispatchRequest(ctx, tsoRequest, tsoProtoFactory)
+			select {
+			case response := <-tsoRespCh:
+				// Record the latency of receiving TSO response from the channel
+				if err = stream.Send(response); err != nil {
+					return errors.WithStack(err)
+				}
+			case <-tsoRequestProxyCtx.Done():
+				return errors.WithStack(context.Cause(tsoRequestProxyCtx))
+			}
 			continue
 		}
 

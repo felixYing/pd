@@ -152,7 +152,7 @@ func (s *TSODispatcher) dispatch(
 			case <-dispatcherCtx.Done():
 				return
 			}
-			err = s.processRequests(forwardStream, requests[:pendingTSOReqCount], tsoProtoFactory)
+			err = s.processRequests(tsoQueue.ctx, forwardStream, requests[:pendingTSOReqCount], tsoProtoFactory)
 			close(done)
 			if err != nil {
 				log.Error("proxy forward tso error",
@@ -174,7 +174,7 @@ func (s *TSODispatcher) dispatch(
 	}
 }
 
-func (s *TSODispatcher) processRequests(forwardStream stream, requests []Request, tsoProtoFactory ProtoFactory) error {
+func (s *TSODispatcher) processRequests(ctx context.Context, forwardStream stream, requests []Request, tsoProtoFactory ProtoFactory) error {
 	// Merge the requests
 	count := uint32(0)
 	for _, request := range requests {
@@ -197,7 +197,7 @@ func (s *TSODispatcher) processRequests(forwardStream stream, requests []Request
 	// This is different from the logic of client batch, for example, if we have a largest ts whose logical part is 10,
 	// count is 5, then the splitting results should be 5 and 10.
 	firstLogical := addLogical(logical, -int64(count), suffixBits)
-	return s.finishRequest(requests, physical, firstLogical, suffixBits)
+	return s.finishRequest(ctx, requests, physical, firstLogical, suffixBits)
 }
 
 // Because of the suffix, we need to shift the count before we add it to the logical part.
@@ -205,10 +205,10 @@ func addLogical(logical, count int64, suffixBits uint32) int64 {
 	return logical + count<<suffixBits
 }
 
-func (s *TSODispatcher) finishRequest(requests []Request, physical, firstLogical int64, suffixBits uint32) error {
+func (s *TSODispatcher) finishRequest(ctx context.Context, requests []Request, physical, firstLogical int64, suffixBits uint32) error {
 	countSum := int64(0)
 	for i := 0; i < len(requests); i++ {
-		newCountSum, err := requests[i].postProcess(countSum, physical, firstLogical, suffixBits)
+		newCountSum, err := requests[i].postProcess(ctx, countSum, physical, firstLogical, suffixBits)
 		if err != nil {
 			return err
 		}
